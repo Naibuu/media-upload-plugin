@@ -35,31 +35,76 @@ public class UploadController : ControllerBase
             }
         }
 
+    [HttpGet("root")]
+    public IActionResult GetUploadRoot()
+    {
+        return Ok(new { root = Path.GetFullPath(uploaddir) });
+    }
+
     [HttpPost("upload")]
-    public async Task<IActionResult> OnPostUploadAsync([FromForm] IFormFile file, [FromForm] int chunkIndex, [FromForm] int totalChunks)
+    public async Task<IActionResult> OnPostUploadAsync(
+        [FromForm] IFormFile file,
+        [FromForm] int chunkIndex,
+        [FromForm] int totalChunks,
+        [FromForm] string? relativePath)
     {
         try
         {
+            if (file == null || file.Length <= 0)
+                return BadRequest(new { message = "No file was provided" });
+
+            if (totalChunks <= 0 || chunkIndex < 0 || chunkIndex >= totalChunks)
+                return BadRequest(new { message = "Invalid chunk information" });
+
             string sanitizedFileName = Path.GetFileName(file.FileName);
+            if (string.IsNullOrWhiteSpace(sanitizedFileName))
+                return BadRequest(new { message = "Invalid file name" });
 
-            if (file.Length > 0) {
-                string tempFilePath = Path.Combine(uploaddir, $"{sanitizedFileName}.part");
+            string rootPath = Path.GetFullPath(uploaddir);
+            string requestedRelativePath = relativePath ?? string.Empty;
 
-                using (var stream = new FileStream(tempFilePath, chunkIndex == 0 ? FileMode.Create : FileMode.Append))
+
+            if (Path.IsPathRooted(requestedRelativePath))
+                return BadRequest(new { message = "The destination path must be relative" });
+
+            string destinationDirectory = Path.GetFullPath(
+                Path.Combine(rootPath, requestedRelativePath));
+
+            string rootWithSeparator = rootPath.TrimEnd(
+                Path.DirectorySeparatorChar,
+                Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+            StringComparison pathComparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+
+            if (!destinationDirectory.Equals(rootPath, pathComparison) &&
+                !destinationDirectory.StartsWith(rootWithSeparator, pathComparison))
+            {
+                return BadRequest(new { message = "The destination is outside the configured upload directory" });
+            }
+
+            Directory.CreateDirectory(destinationDirectory);
+
+            string tempFilePath = Path.Combine(destinationDirectory, $"{sanitizedFileName}.part");
+            string finalFilePath = Path.Combine(destinationDirectory, sanitizedFileName);
+
+            using (var stream = new FileStream(
+                tempFilePath,
+                chunkIndex == 0 ? FileMode.Create : FileMode.Append,
+                FileAccess.Write,
+                FileShare.None))
+            {
+                await file.CopyToAsync(stream);
+            }
+
+            if (chunkIndex + 1 == totalChunks)
+            {
+                if (System.IO.File.Exists(finalFilePath))
                 {
-                    await file.CopyToAsync(stream);
+                    System.IO.File.Delete(finalFilePath);
                 }
-
-                if (chunkIndex + 1 == totalChunks)
-                {
-                    // All chunks uploaded, rename the temporary file to the original filename
-                    var finalFilePath = Path.Combine(uploaddir, sanitizedFileName);
-                    if (System.IO.File.Exists(finalFilePath))
-                    {
-                        System.IO.File.Delete(finalFilePath);
-                    }
-                    System.IO.File.Move(tempFilePath, finalFilePath);
-                }
+                System.IO.File.Move(tempFilePath, finalFilePath);
             }
 
             return Ok(new { name = sanitizedFileName, chunk = chunkIndex });
@@ -90,7 +135,7 @@ public class UploadController : ControllerBase
 
         string ex = "";
 
-        var task = Task.Run(async () => 
+        var task = Task.Run(async () =>
         {
             try
             {
@@ -288,8 +333,9 @@ public class UploadController : ControllerBase
         catch (Exception ex) {
             return BadRequest(new { message = ex.Message });
         }
+
         
-    }
+   }
 
     // Gets all running tasks
     [HttpGet("get_tasks")]
